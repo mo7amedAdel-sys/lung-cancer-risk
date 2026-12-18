@@ -2,3 +2,30 @@ __pycache__/
 *.pyc
 .streamlit/
 submissions/
+
+# --- secrets & local config -------------------------------------------------
+.env
+.env.*
+*.pem
+*.key
+secrets.toml
+.streamlit/secrets.toml
+
+# --- virtual environments ----------------------------------------------------
+venv/
+.venv/
+env/
+ENV/
+
+# --- generated / local-only files --------------------------------------------
+# patient data, written only when storage is explicitly enabled
+submissions/
+*.tmp
+*.log
+.ipynb_checkpoints/
+.pytest_cache/
+.coverage
+htmlcov/
+.DS_Store
+Thumbs.db
+*.py[cod]

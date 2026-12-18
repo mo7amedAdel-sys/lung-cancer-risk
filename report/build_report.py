@@ -1,4 +1,4 @@
-"""Generate the project report and defence Q&A sheet (Word .docx) from assets/metrics.json."""
+"""Generate the project report and defence Q&A sheet (Word .docx) from docs/metrics_dev_only_cv.json."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from docx.shared import Inches, Pt, RGBColor
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "assets"
 OUT = Path(__file__).resolve().parent
-metrics = json.loads((ASSETS / "metrics.json").read_text(encoding="utf-8"))
+metrics = json.loads((ROOT / "docs" / "metrics_dev_only_cv.json").read_text(encoding="utf-8"))
 
 DARK = RGBColor(0x16, 0x1B, 0x25)
 RED = RGBColor(0xB5, 0x12, 0x1F)
@@ -163,7 +163,7 @@ def build_report():
     para(doc, "A leakage-free Random Forest pipeline with calibrated probabilities, "
               "cost-aware threshold analysis, SHAP explanations and an interactive bilingual demo",
          italic=True, size=10.5, color=DARK, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=6)
-    para(doc, "Student: Reda Karam  |  Programme: Biomedical Informatics  |  December 2026",
+    para(doc, "Students: Mohammed Adel & Reda Karam  |  Programme: Biomedical Informatics  |  December 2026",
          size=10, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=8)
     note_box(doc,
              "Scope statement: this is an educational data-science project on a public survey dataset. "
@@ -171,6 +171,12 @@ def build_report():
              "a physician's assessment. The survey contains only 276 unique patients and its label "
              "is closely tied to the self-reported symptom count, so the results are a methodological "
              "demonstration rather than clinical evidence.")
+    para(doc,
+         "Team contributions: Mohammed Adel handled the original project's data preprocessing "
+         "and cleaning, and machine-learning model development. Reda Karam handled the remaining "
+         "original project tasks. Subsequent security, privacy, evaluation and automated-test "
+         "improvements in this fork are documented separately in CONTRIBUTORS.md.",
+         size=9, color=GREY)
 
     # 1 Abstract + Introduction
     doc.add_heading("1. Abstract", level=1)
@@ -180,16 +186,20 @@ def build_report():
          "removing 33 duplicate rows, 276 unique patients remain with a strongly imbalanced target "
          "(238 cancer, 38 healthy; 86%/14%). The data was split once into stratified training, "
          "validation and test sets (193/41/42 patients) before any preprocessing that could leak "
-         "information. Five models were compared with 10-fold cross-validation; a Random Forest was "
+         "information. Five models were compared with stratified 10-fold cross-validation on the "
+         "development set (train + validation; 234 patients), while the 42-patient test set was held "
+         "out for final evaluation. A Random Forest was "
          "tuned with grid search, and a controlled ablation showed that resampling (SMOTE or class "
          "weights) does not improve F1, so the imbalance is handled at decision time instead. "
          "Probabilities were calibrated with isotonic regression (selected by validation Brier "
          "score), and the decision threshold was tuned on the validation split only (0.424). On the "
          "untouched 42-patient test set the final model achieves 95.2% accuracy, 94.7% precision, "
          "100% recall (no missed cancer), 66.7% specificity, F1 97.3%, ROC-AUC 1.000 and Brier "
-         "0.030. Because the test set is small, repeated 5×5 cross-validation (ROC-AUC 0.939, 95% "
-         "CI 0.912–0.965) and bootstrap confidence intervals are reported alongside. SHAP values "
-         "explain every prediction, a medical-cost analysis shows how the threshold would move if a "
+         "0.030. Because the test set is small, repeated 5×5 cross-validation reports mean and fold "
+         "standard deviation (ROC-AUC 0.943 ± 0.037); this is descriptive fold variability, not a "
+         "confidence interval. Test-set bootstrap intervals are reported separately. SHAP values "
+         "explain raw Random Forest outputs, not additive contributions to the calibrated probability. "
+         "A medical-cost analysis shows how the threshold would move if a "
          "missed cancer is weighted 1–20× a false alarm, and the two test errors are analysed openly. "
          "The results are delivered as a Jupyter notebook, a reproducible training script, and an "
          "interactive Streamlit application with Arabic/English support, an animated risk gauge, per-case "
@@ -214,7 +224,7 @@ def build_report():
     doc.add_heading("2.3 Why the problem is imbalanced", level=2)
     para(doc,
          "Only about 14% of the patients are healthy, so a trivial model that always predicts "
-         "'cancer' already achieves 85.7% (test) / 86.2% (CV) accuracy. Accuracy alone is therefore "
+         "'cancer' already achieves 85.7% (test) / 86.3% (development-CV mean) accuracy. Accuracy alone is therefore "
          "not sufficient to judge model performance. The project reports recall (sensitivity) "
          "first, because a false negative is a missed cancer patient, and supports it with "
          "precision, F1, specificity, balanced accuracy, the confusion matrix, ROC/PR curves and AUC.")
@@ -285,7 +295,7 @@ def build_report():
          "diagnosis is almost determined by how many symptoms a patient reports (Figure 1). No "
          "patient reports fewer than two symptoms, healthy patients cluster at low symptom counts, "
          "and the cancer group occupies the higher counts. A Random Forest using only the symptom "
-         "count already reaches ROC-AUC 0.958 in 10-fold CV, nearly as high as the full feature "
+         "count already reaches ROC-AUC 0.946 in 10-fold CV, nearly as high as the full feature "
          "set. This is a property of the public survey, not an artefact of the model, and it shapes "
          "both the interpretation and the limitations of the project.")
     figure(doc, ASSETS / "eda_symptom_count.png",
@@ -320,7 +330,9 @@ def build_report():
     doc.add_heading("6.1 Algorithm comparison (10-fold CV)", level=2)
     para(doc,
          "Four classifiers plus a dummy baseline were compared with stratified 10-fold "
-         "cross-validation on the cleaned data. Logistic Regression is included as the classic "
+         "cross-validation on the development set (the 193 training and 41 validation patients; "
+         "234 total). The 42-patient test set was excluded from model comparison and reserved for "
+         "the final evaluation. Logistic Regression is included as the classic "
          "linear baseline (matches the instructor's suggested list), alongside K-Nearest "
          "Neighbours and a Random Forest (also from the suggested list); Gradient Boosting and "
          "the DummyClassifier are added as stronger and weaker reference points.")
@@ -337,16 +349,16 @@ def build_report():
         ])
     table(doc, ["Model", "Accuracy", "Precision", "Recall", "F1", "ROC-AUC (mean ± std)"], rows,
           widths=[1.7, 0.8, 0.8, 0.7, 0.7, 1.5],
-          caption="Table 3. 10-fold cross-validation comparison on the full cleaned dataset.")
+          caption="Table 3. 10-fold cross-validation comparison on the development set (train + validation).")
     para(doc,
-         "The Dummy classifier scores 86.2% accuracy but has ROC-AUC 0.5 and recall for the healthy "
+         "The Dummy classifier scores 86.3% mean development-CV accuracy but has ROC-AUC 0.5 and recall for the healthy "
          "class equal to zero — it never identifies a healthy patient. This is why accuracy is not "
          "used as the headline metric. Random Forest and Gradient Boosting lead on AUC/F1, and the "
          "Random Forest was selected for tuning because it combines top performance with "
          "feature-importance and SHAP support. A symptom-count-only Random Forest reaches AUC "
-         "0.958, confirming that most of the signal lives in SYMPTOM_COUNT.")
+         "0.946, confirming that most of the signal lives in SYMPTOM_COUNT.")
     figure(doc, ASSETS / "model_comparison.png",
-           "Figure 2. Model comparison (10-fold CV ROC-AUC with standard-deviation error bars and F1).",
+           "Figure 2. Model comparison (10-fold CV on development data; ROC-AUC with standard-deviation error bars and F1).",
            width=4.4)
 
     doc.add_heading("6.2 Hyper-parameter tuning", level=2)
@@ -370,8 +382,8 @@ def build_report():
           widths=[2.0, 1.0, 1.0, 1.0, 1.0],
           caption="Table 4. Balancing ablation (10-fold CV, resampling inside folds).")
     para(doc,
-         "Plain training wins on F1 (0.963) and AUC (0.962); SMOTE slightly lowers F1 (0.948) and "
-         "class weighting lowers recall (0.878). The final model therefore uses no resampling, and "
+         "Plain training wins on F1 (0.959) and AUC (0.956); SMOTE lowers F1 (0.937) and "
+         "class weighting lowers F1 (0.906). The final model therefore uses no resampling, and "
          "the imbalance is handled at decision time by choosing a threshold on the validation split "
          "that protects recall.")
 
@@ -387,18 +399,16 @@ def build_report():
 
     doc.add_heading("6.5 Repeated 5×5 cross-validation", level=2)
     rep = metrics["repeated_cv_5x5"]
-    rows = [[name, f"{rep[k]['mean']:.3f}", f"{rep[k]['std']:.3f}",
-             f"[{rep[k]['ci95'][0]:.3f}, {rep[k]['ci95'][1]:.3f}]"]
+    rows = [[name, f"{rep[k]['mean']:.3f}", f"{rep[k]['std']:.3f}"]
             for k, name in [("accuracy", "Accuracy"), ("precision", "Precision"), ("recall", "Recall"),
                             ("f1", "F1"), ("roc_auc", "ROC-AUC"), ("balanced_accuracy", "Balanced accuracy")]]
-    table(doc, ["Metric", "Mean", "Std", "95% CI"], rows, widths=[1.6, 1.0, 1.0, 1.8],
-          caption="Table 5. RepeatedStratifiedKFold (5 folds × 5 repeats = 25 fits) with isotonic "
-                  "calibration inside each fold.")
+    table(doc, ["Metric", "Mean", "Std (fold variability)"], rows, widths=[1.8, 1.3, 2.0],
+          caption="Table 5. RepeatedStratifiedKFold (5 folds × 5 repeats = 25 fits) on development data.")
     para(doc,
-         "A single train/test split on 276 patients is noisy. Repeating 5-fold CV five times gives "
-         "a more stable estimate: ROC-AUC 0.939 (95% CI 0.912–0.965), F1 0.956 (0.947–0.964), "
-         "recall 0.965 (0.954–0.976). The narrower intervals reflect averaging over 25 fits, while "
-         "balanced accuracy (0.814) honestly reflects the small number of healthy patients.")
+         "A single train/test split on 276 patients is noisy. Repeating 5-fold CV five times provides "
+         "a descriptive view of fold-to-fold variability: ROC-AUC 0.943 ± 0.037, F1 0.957 ± 0.015, "
+         "recall 0.964 ± 0.027, and balanced accuracy 0.823 ± 0.074. These standard deviations are "
+         "not confidence intervals: repeated CV folds overlap and are not independent observations.")
 
     # 7 Evaluation
     doc.add_heading("7. Model Evaluation", level=1)
@@ -525,7 +535,7 @@ def build_report():
          "The DummyClassifier (always 'cancer') scores 85.7% test accuracy but has zero "
          "specificity and ROC-AUC 0.5. The final model improves accuracy to 95.2%, specificity to "
          "66.7%, and F1 from 0.923 to 0.973. The symptom-count-only Random Forest already reaches "
-         "CV ROC-AUC 0.958 (versus 0.962 for the final tuned model), which is stated openly: on "
+         "CV ROC-AUC 0.946 (versus 0.956 for the final tuned model), which is stated openly: on "
          "this survey the questionnaire adds little beyond counting symptoms, and the project's "
          "value lies in the rigorous pipeline, not in a large accuracy gain.")
 
@@ -533,7 +543,7 @@ def build_report():
     doc.add_heading("8. Discussion and Limitations", level=1)
     for prefix, text in [
         ("Tiny test set. ", "42 patients, only 6 of them healthy. One patient moves specificity by "
-         "~17 points. Confidence intervals (bootstrap and repeated CV) are reported rather than hidden."),
+         "~17 points. Bootstrap intervals are reported for selected held-out test metrics; repeated-CV standard deviations are descriptive fold variability, not confidence intervals."),
         ("Survey data, not clinical data. ", "answers are self-reported and the label is strongly "
          "coupled with symptom count. The model does not transfer to a real screening programme "
          "without external validation."),
@@ -564,7 +574,7 @@ def build_report():
     para(doc,
          "For this dataset, an isotonic-calibrated Random Forest with a validation-tuned decision "
          "threshold is appropriate and defensible: it captures the symptom-count signal, avoids "
-         "unnecessary resampling, reports uncertainty with confidence intervals, and makes its "
+         "unnecessary resampling, reports held-out-test bootstrap intervals and descriptive CV fold variability, and makes its "
          "errors visible. The pipeline is reproducible from a single script (train_model.py), "
          "documented in a notebook, and exposed through a bilingual Streamlit demo that includes a "
          "colour-changing submit-gated gauge, per-factor push chart, saved PDF case report, WhatsApp "
@@ -668,20 +678,22 @@ def build_qa():
          "split before preprocessing; fit scaling, SMOTE, calibration and threshold only on "
          "training or validation folds; never tune on test; no synthetic patients in the final dataset."),
         ("Which algorithms did you compare?",
-         "10-fold CV comparison of Logistic Regression (linear baseline), K-Nearest Neighbours, "
-         "Random Forest, Gradient Boosting and a DummyClassifier, scored on accuracy, precision, "
+         "10-fold stratified CV on the development set (train + validation; 234 patients) comparing "
+         "Logistic Regression (linear baseline), K-Nearest Neighbours, Random Forest, Gradient "
+         "Boosting and a DummyClassifier, scored on accuracy, precision, "
          "recall, F1, balanced accuracy and ROC-AUC (Table 3 in the report)."),
         ("Why Random Forest?",
-         "It gives top AUC/F1 (CV AUC 0.954, F1 0.948 in the raw comparison; tuned CV AUC 0.962, "
-         "F1 0.963), handles non-linear feature interactions, and supports SHAP explanations."),
+         "It gives top AUC/F1 (CV AUC 0.953, F1 0.937 in the raw comparison; development CV AUC 0.956, "
+         "F1 0.959), handles non-linear feature interactions, and supports SHAP explanations."),
         ("Which hyper-parameters did you tune and how?",
          "GridSearchCV on the training split only (5-fold stratified CV, ROC-AUC): n_estimators "
          "{200,400}, max_depth {None,3,4,6}, min_samples_leaf {1,2,4}, max_features {sqrt,0.7}. "
          "Best: 200 trees, max_depth 3, min_samples_leaf 1, max_features 0.7."),
         ("How did you handle class imbalance?",
          "With an ablation, not an assumption: plain training, class_weight='balanced' and SMOTE "
-         "(inside each fold) were compared with 10-fold CV. Plain training won on F1 (0.963 vs "
-         "0.948 and 0.918), so no resampling is used; imbalance is handled by the decision threshold."),
+         "(inside each fold) were compared with 10-fold CV on the development set. Plain training won "
+         "on F1 (0.959 vs "
+         "0.937 and 0.906), so no resampling is used; imbalance is handled by the decision threshold."),
         ("What is the decision threshold and why 0.42?",
          "It is the probability cut-off converting a probability into cancer/no-cancer. It is "
          "tuned on validation only: 0.424 maximises F1 (and is the >=95% recall point), never "
@@ -693,7 +705,7 @@ def build_qa():
         ("Is a ROC-AUC of 1.000 realistic?",
          "On this test set it means every cancer patient scored above every healthy patient. With "
          "only 6 healthy test patients that is fragile: bootstrap specificity CI is 25%–100%, and "
-         "repeated 5×5 CV gives AUC 0.939 (CI 0.912–0.965). It is reported with that caveat, not "
+         "repeated 5×5 CV gives AUC 0.943 ± 0.037 (fold variability only). It is reported with that caveat, not "
          "as proof of clinical perfection."),
         ("What is calibration and what did you find?",
          "Calibration checks whether predicted probabilities match observed frequencies. "
@@ -701,11 +713,11 @@ def build_qa():
          "(fitted on train with inner 5-fold CV); test Brier is 0.030."),
         ("Why is accuracy not your headline metric?",
          "Because 86% of patients have cancer, so always predicting 'cancer' gives 85.7% test / "
-         "86.2% CV accuracy with zero specificity. Accuracy alone is not sufficient here; recall, "
+         "86.3% mean development-CV accuracy with zero specificity. Accuracy alone is not sufficient here; recall, "
          "precision, F1, specificity, AUC and the confusion matrix are reported."),
         ("What did you learn from the EDA?",
          "The label is almost a function of symptom count: no patient has 0–1 symptoms, and a "
-         "symptom-count-only forest reaches CV AUC 0.958. Also 33 duplicate rows existed, so "
+         "symptom-count-only forest reaches CV AUC 0.946. Also 33 duplicate rows existed, so "
          "deduplication is essential. This is stated openly in notebook §3 and §7 and in the app."),
         ("How do you explain individual predictions?",
          "SHAP (TreeExplainer on the raw RF). The app shows the top-5 factors with direction "
@@ -713,8 +725,9 @@ def build_qa():
          "(mean |SHAP| 0.147), followed by CHRONIC_DISEASE, ALLERGY, ALCOHOL_CONSUMING and AGE."),
         ("Why use the raw RF for SHAP instead of the calibrated model?",
          "TreeExplainer needs the tree ensemble; CalibratedClassifierCV wraps it. The calibrated "
-         "model is used for the probability/decision; SHAP comes from the underlying Random "
-         "Forest (raw_model.pkl), which is the same forest before monotonic calibration."),
+         "model is used for the probability/decision; SHAP comes from the underlying uncalibrated "
+         "Random Forest (raw_model.pkl). It explains raw forest output, not additive contributions "
+         "to the calibrated probability displayed by the app."),
         ("What are your model's mistakes?",
          "Two test false positives (healthy patients aged 59 and 21, each reporting 5 symptoms; "
          "probabilities 0.561 and 0.737) and zero false negatives. The app has a 'When the model "
@@ -726,8 +739,8 @@ def build_qa():
          "the score is reliable."),
         ("What is your repeated 5×5 CV result?",
          "RepeatedStratifiedKFold (5 folds × 5 repeats = 25 fits) with isotonic calibration inside: "
-         "ROC-AUC 0.939 ± 0.067 (95% CI 0.912–0.965), F1 0.956 (0.947–0.964), recall 0.965 "
-         "(0.954–0.976), balanced accuracy 0.814 (0.775–0.853)."),
+         "ROC-AUC 0.943 ± 0.037, F1 0.957 ± 0.015, recall 0.964 ± 0.027, balanced accuracy "
+         "0.823 ± 0.074. These are mean ± standard deviation across folds, not confidence intervals."),
         ("What is the cost-based threshold analysis?",
          "Cost = k × FN + 1 × FP on validation, for k = 1, 5, 10, 20. At k = 1 and 5 the current "
          "0.42 threshold is cheapest. At k = 10–20 the optimal validation threshold drops to 0.16 "
@@ -776,14 +789,14 @@ def build_qa():
         ["Raw / clean rows", "309 → 276 (238 cancer / 38 healthy)"],
         ["Split", "193 train / 41 validation / 42 test"],
         ["Best params", "200 trees, depth 3, leaf 1, max_features 0.7"],
-        ["10-fold CV (final config)", "AUC 0.962, F1 0.963, recall 0.975"],
-        ["Repeated 5×5 CV", "AUC 0.939 [0.912–0.965], F1 0.956 [0.947–0.964]"],
+        ["10-fold CV (development set)", "AUC 0.956, F1 0.959, recall 0.969"],
+        ["Repeated 5×5 CV", "AUC 0.943 ± 0.037, F1 0.957 ± 0.015 (fold variability, not CI)"],
         ["Calibration", "isotonic (Brier 0.0323 vs raw 0.0333)"],
         ["Threshold", "0.424 (validation best-F1 = recall>=95%)"],
         ["Test", "acc 95.2%, prec 94.7%, recall 100%, spec 66.7%, F1 97.3%, AUC 1.000, Brier 0.030"],
         ["Bootstrap 95% CI", "accuracy 88.1–100%, specificity 25–100%"],
         ["Errors on test", "2 false positives (5 symptoms each), 0 false negatives"],
-        ["Count-only baseline", "CV AUC 0.958"],
+        ["Count-only baseline", "CV AUC 0.946"],
         ["Dummy baseline", "accuracy 85.7%, AUC 0.5"],
     ], widths=[2.0, 4.2], font_size=9)
 

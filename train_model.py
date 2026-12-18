@@ -1,11 +1,18 @@
 """Lung cancer survey classification: leakage-free benchmark + explainability.
 
-All balancing happens inside cross-validation folds, the test split is never
-seen during model selection, and no synthetic patients are generated.
+All balancing happens inside cross-validation folds, no synthetic patients are
+generated, and the test split is used exactly once, for the final report.
+
+Model comparison, the balancing ablation, hyper-parameter tuning, calibration
+and threshold selection use only the *development set* (train + validation).
+The test split is touched only by the final evaluation and the SHAP plots.
+
+Usage: python train_model.py [--out-dir DIR]   (default DIR = assets/)
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import warnings
 from pathlib import Path
@@ -136,6 +143,25 @@ def plot_symptom_count(df: pd.DataFrame, path: Path):
     plt.close(fig)
 
 
+def make_splits(X, y, seed: int = SEED):
+    """Stratified 70/15/15 split. Returns train, validation, test as (X, y) pairs."""
+    X_train, X_temp, y_train, y_temp = train_test_split(
+        X, y, test_size=0.30, stratify=y, random_state=seed)
+    X_val, X_test, y_val, y_test = train_test_split(
+        X_temp, y_temp, test_size=0.50, stratify=y_temp, random_state=seed)
+    return (X_train, y_train), (X_val, y_val), (X_test, y_test)
+
+
+def assert_disjoint_splits(*splits) -> None:
+    """Fail loudly if any row index appears in more than one split."""
+    seen: set = set()
+    for X_part, _ in splits:
+        idx = set(X_part.index)
+        if seen & idx:
+            raise AssertionError("splits overlap: data leakage")
+        seen |= idx
+
+
 # 2. EVALUATION HELPERS -------------------------------------------------------
 def cross_validate_model(model, X, y) -> dict:
     cv = StratifiedKFold(n_splits=10, shuffle=True, random_state=SEED)
@@ -182,17 +208,21 @@ def tune_thresholds(y_true, y_score) -> dict:
     }
 
 
-def summarize_folds(folds_scores: dict, n_folds: int) -> dict:
+def summarize_folds(folds_scores: dict, n_folds: int | None = None) -> dict:
+    """Summarize fold scores without implying an invalid independent-fold CI.
+
+    Repeated/overlapping CV folds are dependent observations. We therefore report
+    the mean and sample standard deviation as descriptive fold variability only.
+    The optional n_folds argument is retained for backward compatibility.
+    """
     summary = {}
     for metric, values in folds_scores.items():
-        mean = float(np.mean(values))
-        std = float(np.std(values, ddof=1))
-        half = 1.96 * std / np.sqrt(n_folds)
-        summary[metric] = {
-            "mean": round(mean, 4),
-            "std": round(std, 4),
-            "ci95": [round(mean - half, 4), round(mean + half, 4)],
-        }
+        arr = np.asarray(values, dtype=float)
+        if arr.size == 0 or not np.isfinite(arr).all():
+            raise ValueError(f"fold scores for {metric!r} must be non-empty and finite")
+        mean = float(np.mean(arr))
+        std = float(np.std(arr, ddof=1)) if arr.size > 1 else 0.0
+        summary[metric] = {"mean": round(mean, 4), "std": round(std, 4)}
     return summary
 
 
@@ -263,6 +293,24 @@ def analyze_errors(X, y, y_score, threshold: float) -> list:
             "error_type": "False positive" if y_true == 0 else "False negative",
         })
     return cases
+
+
+def nested_cv_auc(X, y, n_outer: int = 5, n_inner: int = 3, seed: int = SEED) -> dict:
+    """Nested CV for a tuned Random Forest: the inner loop tunes, the outer loop scores.
+
+    GridSearchCV.best_score_ is optimistically biased because the same folds pick and
+    score the winner; the outer folds here never take part in tuning.
+    """
+    grid = {"n_estimators": [200], "max_depth": [3, None],
+            "min_samples_leaf": [1, 2], "max_features": ["sqrt", 0.7]}
+    inner = GridSearchCV(
+        RandomForestClassifier(random_state=seed, n_jobs=-1), grid,
+        cv=StratifiedKFold(n_inner, shuffle=True, random_state=seed),
+        scoring="roc_auc", n_jobs=1)
+    outer = StratifiedKFold(n_outer, shuffle=True, random_state=seed)
+    scores = cross_validate(inner, X, y, cv=outer, scoring=["roc_auc", "f1"], n_jobs=1)
+    return summarize_folds(
+        {m: scores[f"test_{m}"] for m in ("roc_auc", "f1")}, n_folds=n_outer)
 
 
 def bootstrap_ci(y_true, y_score, threshold: float, n_boot: int = 2000) -> dict:
@@ -406,8 +454,9 @@ def explain_with_shap(model, X_background, X_explain, assets: Path):
 
 
 # 3. MAIN --------------------------------------------------------------------
-def main():
-    ASSETS.mkdir(exist_ok=True)
+def main(out_dir: Path | str | None = None):
+    ASSETS = Path(out_dir) if out_dir else globals()["ASSETS"]
+    ASSETS.mkdir(parents=True, exist_ok=True)
     np.random.seed(SEED)
 
     print("[1/7] Loading and cleaning")
@@ -423,10 +472,11 @@ def main():
     X, y = df[FEATURES], df["LUNG_CANCER"]
 
     print("\n[2/7] Stratified split (70/15/15)")
-    X_train, X_temp, y_train, y_temp = train_test_split(
-        X, y, test_size=0.30, stratify=y, random_state=SEED)
-    X_val, X_test, y_val, y_test = train_test_split(
-        X_temp, y_temp, test_size=0.50, stratify=y_temp, random_state=SEED)
+    (X_train, y_train), (X_val, y_val), (X_test, y_test) = splits = make_splits(X, y)
+    assert_disjoint_splits(*splits)
+    # Development set = train + validation. All model selection below uses it;
+    # the test split is never passed to any fit/CV/tuning call.
+    X_dev, y_dev = pd.concat([X_train, X_val]), pd.concat([y_train, y_val])
     split_summary = {
         "train": [int(len(X_train)), int(y_train.sum())],
         "validation": [int(len(X_val)), int(y_val.sum())],
@@ -434,7 +484,7 @@ def main():
     }
     print(f"  train={len(X_train)}  val={len(X_val)}  test={len(X_test)}")
 
-    print("\n[3/7] Comparing models with 10-fold CV on the raw data")
+    print("\n[3/7] Comparing models with 10-fold CV on the development set (train+validation)")
     candidates = {
         "Logistic Regression": Pipeline([
             ("scaler", StandardScaler()),
@@ -452,7 +502,7 @@ def main():
     }
     comparison = {}
     for name, model in candidates.items():
-        comparison[name] = cross_validate_model(model, X, y)
+        comparison[name] = cross_validate_model(model, X_dev, y_dev)
         print(f"  {name:<24} AUC={comparison[name]['roc_auc']['mean']:.3f} "
               f"± {comparison[name]['roc_auc']['std']:.3f}  "
               f"F1={comparison[name]['f1']['mean']:.3f}")
@@ -460,7 +510,7 @@ def main():
 
     count_only = cross_validate_model(
         RandomForestClassifier(n_estimators=300, class_weight="balanced",
-                               random_state=SEED), df[["SYMPTOM_COUNT"]], y)
+                               random_state=SEED), X_dev[["SYMPTOM_COUNT"]], y_dev)
     print(f"  symptom-count only        AUC={count_only['roc_auc']['mean']:.3f}")
 
     print("\n[4/7] Tuning the Random Forest on the training split")
@@ -481,7 +531,12 @@ def main():
     best_params = {k: v for k, v in search.best_params_.items()}
     print(f"  best params: {best_params}  (CV AUC = {search.best_score_:.4f})")
 
-    print("\n[5/7] Balancing ablation (10-fold CV, resampling inside each fold)")
+    nested = nested_cv_auc(X_dev, y_dev)
+    print(f"  nested CV (development-set tuned-RF estimate; fold variability only): "
+          f"AUC={nested['roc_auc']['mean']:.3f} ± {nested['roc_auc']['std']:.3f}  "
+          f"F1={nested['f1']['mean']:.3f} ± {nested['f1']['std']:.3f}")
+
+    print("\n[5/7] Balancing ablation (10-fold CV on development set, resampling inside each fold)")
     rf = lambda **kwargs: RandomForestClassifier(
         n_estimators=search.best_params_["n_estimators"],
         max_depth=search.best_params_["max_depth"],
@@ -495,7 +550,7 @@ def main():
     }
     ablation = {}
     for name, model in strategies.items():
-        ablation[name] = cross_validate_model(model, X, y)
+        ablation[name] = cross_validate_model(model, X_dev, y_dev)
         print(f"  {name:<24} AUC={ablation[name]['roc_auc']['mean']:.3f} "
               f"F1={ablation[name]['f1']['mean']:.3f} "
               f"recall={ablation[name]['recall']['mean']:.3f}")
@@ -505,6 +560,8 @@ def main():
     print(f"  balancing strategy selected by CV F1: {winner}")
 
     if winner == "SMOTE":
+        # raw model (used for SHAP) is fit on resampled training data; calibration
+        # below goes through a pipeline so SMOTE runs inside each calibration fold.
         fit_X, fit_y = SMOTE(random_state=SEED).fit_resample(X_train, y_train)
         final = rf()
     elif winner == "class_weight=balanced":
@@ -518,8 +575,13 @@ def main():
     calibration = {}
     calibrators = {}
     for method in ("isotonic", "sigmoid"):
-        calibrated = CalibratedClassifierCV(clone(final), cv=5, method=method)
-        calibrated.fit(fit_X, fit_y)
+        if winner == "SMOTE":
+            base = ImbPipeline([("smote", SMOTE(random_state=SEED)), ("model", rf())])
+            calibrated = CalibratedClassifierCV(base, cv=5, method=method)
+            calibrated.fit(X_train, y_train)
+        else:
+            calibrated = CalibratedClassifierCV(clone(final), cv=5, method=method)
+            calibrated.fit(fit_X, fit_y)
         calibrators[method] = calibrated
         calibration[method] = round(
             float(brier_score_loss(y_val, calibrated.predict_proba(X_val)[:, 1])), 4)
@@ -541,7 +603,7 @@ def main():
         curves[name] = (prob_true, prob_pred)
     save_calibration_plot(y_val, curves, ASSETS / "calibration.png")
 
-    print("\n[6b/7] Repeated 5x5 stratified CV (stability + 95% CI)")
+    print("\n[6b/7] Repeated 5x5 stratified CV (descriptive fold variability)")
     if winner == "SMOTE":
         cv_base = ImbPipeline([("smote", SMOTE(random_state=SEED)), ("model", rf())])
     elif winner == "class_weight=balanced":
@@ -553,7 +615,7 @@ def main():
     else:
         cv_model = cv_base
     repeated = cross_validate(
-        cv_model, X, y,
+        cv_model, X_dev, y_dev,
         cv=RepeatedStratifiedKFold(n_splits=5, n_repeats=5, random_state=SEED),
         scoring=SCORING, n_jobs=-1,
     )
@@ -563,8 +625,7 @@ def main():
     )
     for metric in ("roc_auc", "f1", "recall"):
         entry = repeated_cv[metric]
-        print(f"  {metric:<8} {entry['mean']:.3f} ± {entry['std']:.3f}  "
-              f"95% CI [{entry['ci95'][0]:.3f}, {entry['ci95'][1]:.3f}]")
+        print(f"  {metric:<8} {entry['mean']:.3f} ± {entry['std']:.3f} (fold variability; not a CI)")
 
     print("\n[7/7] Threshold tuning on validation, final evaluation on test")
     val_score = final_model.predict_proba(X_val)[:, 1]
@@ -603,6 +664,8 @@ def main():
             y_test, dummy.predict(X_test))), 4),
         "model_comparison_cv": comparison,
         "count_only_cv": count_only,
+        "nested_cv_dev": nested,
+        "model_selection_data": "train+validation only; test split used once for final evaluation",
         "best_params": best_params,
         "balancing_ablation_cv": ablation,
         "balancing_strategy_selected": winner,
@@ -641,4 +704,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--out-dir", default=None,
+                        help="where to write model/metrics/figures (default: assets/)")
+    main(parser.parse_args().out_dir)

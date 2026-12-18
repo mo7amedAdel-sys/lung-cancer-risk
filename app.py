@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-import re
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
@@ -18,10 +17,26 @@ import streamlit as st
 import streamlit.components.v1 as components
 from matplotlib.figure import Figure
 
+from security_utils import (
+    MAX_NAME_LENGTH,
+    clean_name,
+    delete_stored_file,
+    esc,
+    js_string,
+    resolve_inside,
+    safe_pdf_filename,
+    sanitize_for_storage,
+    storage_config,
+    validate_saved_cases,
+)
+
 ROOT = Path(__file__).resolve().parent
 ASSETS = ROOT / "assets"
 SUBMISSIONS = ROOT / "submissions"
 CASES_FILE = SUBMISSIONS / "saved_cases.json"
+# Privacy by default: nothing is written to disk unless enabled via environment variables
+# (LUNG_APP_PERSIST_CASES, LUNG_APP_SAVE_PDFS, LUNG_APP_STORE_NAMES). See README.
+STORAGE = storage_config()
 
 st.set_page_config(
     page_title="Lung Cancer Risk — Survey Classifier",
@@ -85,7 +100,8 @@ T = {
     "no": ("No", "لا"),
     "live_note": ("Fill in the answers, then press Submit below.", "املأ الإجابات وبعدين اضغط إرسال تحت."),
     "placeholder": ("🔒 The result is hidden until Submit is pressed in the sidebar.", "🔒 النتيجة مخفية لحد ما تضغط إرسال في السايدبار."),
-    "saved_note": ("Saved on this device: submissions/saved_cases.json + PDF copy.", "اتحفظت على الجهاز: submissions/saved_cases.json + نسخة PDF."),
+    "saved_note": ("Local persistence is enabled by the operator; saved JSON/PDF copies follow the privacy settings in README.", "التخزين المحلي مفعّل من المشغّل؛ حفظ الاسم وملفات PDF بيخضع لإعدادات الخصوصية في README."),
+    "session_note": ("Nothing is saved to disk: this case lives only in this browser session.", "مفيش أي حاجة بتتحفظ على القرص: الحالة موجودة في جلسة المتصفح دي بس."),
     "save_failed": ("Could not write the submission folder — result still shown.", "تعذر الحفظ في فولدر submissions — النتيجة معروضة برضه."),
     "tab_predict": ("🔮 Prediction", "🔮 التوقع"),
     "tab_perf": ("📊 Performance", "📊 الأداء"),
@@ -137,19 +153,19 @@ T = {
     "cv_kpis": ("CV Accuracy", "CV F1", "CV Recall", "CV ROC-AUC", "CV AUC std"),
     "cv_kpis_ar": ("دقة CV", "F1 CV", "استدعاء CV", "ROC-AUC CV", "انحراف AUC"),
     "cv_caption": (
-        "Mean of 10 stratified folds on the cleaned dataset. The 42-patient hold-out set is reported in the next tab.",
-        "متوسط 10 طيات طبقية على البيانات بعد إزالة التكرار. مجموعة الاختبار (42 مريض) في التاب اللي بعدها.",
+        "Mean of 10 stratified folds on the development set (train + validation; 234 patients). The 42-patient hold-out test set is reported separately in the next tab.",
+        "متوسط 10 طيات طبقية على مجموعة التطوير (التدريب + التحقق؛ 234 حالة). مجموعة الاختبار المنفصلة (42 حالة) معروضة في التاب اللي بعدها.",
     ),
     "rep_title": ("Repeated 5×5 cross-validation", "تحقق متقاطع متكرر 5×5"),
     "col_metric": ("Metric", "المقياس"),
     "col_mean": ("Mean", "المتوسط"),
     "col_std": ("Std", "الانحراف"),
-    "col_ci": ("95% CI", "فترة الثقة 95%"),
     "rep_caption": (
-        "RepeatedStratifiedKFold (5 folds × 5 repeats = 25 fits) with the chosen calibration inside the "
-        "pipeline. 95% CI = mean ± 1.96·std/√25.",
-        "RepeatedStratifiedKFold (5 طيات × 5 تكرارات = 25 تدريب) مع المعايرة المختارة داخل الـ pipeline. "
-        "فترة الثقة 95% = المتوسط ± 1.96·الانحراف/√25.",
+        "RepeatedStratifiedKFold (5 folds × 5 repeats = 25 fits) on the development set. Values show "
+        "the mean and standard deviation across folds as descriptive variability, not a 95% confidence interval. "
+        "Because repeated CV folds overlap, fold scores are not independent.",
+        "RepeatedStratifiedKFold (5 طيات × 5 تكرارات = 25 تدريب) على بيانات التطوير. القيم تعرض المتوسط "
+        "والانحراف المعياري بين الطيات كمؤشر وصفي للتباين، وليست فترة ثقة 95%؛ لأن الطيات المتكررة متداخلة وليست مستقلة.",
     ),
     "model_comparison": ("Model comparison", "مقارنة الموديلات"),
     "comparison_caption": (
@@ -196,10 +212,11 @@ T = {
     "cost_col_opt": ("Cost at best", "التكلفة عند الأفضل"),
     "cost_col_sel": ("Cost at {thr:.2f}", "التكلفة عند {thr:.2f}"),
     "diag_caption": (
-        "Probabilities are calibrated with '{cal}' (selected by validation Brier score); SHAP values "
-        "come from the underlying Random Forest.",
-        "الاحتمالات معايرة بـ '{cal}' (مختارة بدرجة Brier على validation)؛ وقيم SHAP جاية من الغابة "
-        "العشوائية الأساسية.",
+        "Probabilities are calibrated with '{cal}' (selected by validation Brier score). SHAP values "
+        "explain the underlying uncalibrated Random Forest output; they are not additive explanations "
+        "of the calibrated probability shown above.",
+        "الاحتمالات معايرة بـ '{cal}' (مختارة بدرجة Brier على validation). قيم SHAP تشرح مخرجات غابة "
+        "عشوائية غير المعايرة؛ وليست تفسيراً جمعياً للاحتمال المعاير المعروض بالأعلى.",
     ),
     "roc_title": ("ROC and precision-recall curves", "منحنيات ROC و Precision-Recall"),
     "calib_title": ("Calibration on the validation split", "معايرة الاحتمالات على بيانات التحقق"),
@@ -219,10 +236,10 @@ T = {
     "eda_class_title": ("Class distribution", "توزيع الفئات"),
     "eda_symptom_title": ("Symptoms reported vs. diagnosis", "عدد الأعراض مقابل التشخيص"),
     "encoded_dataset": ("Encoded dataset", "البيانات بعد الترميز"),
-    "log_title": ("Saved cases (on this device)", "الحالات المحفوظة (على الجهاز)"),
+    "log_title": ("Cases (this session)", "الحالات (الجلسة الحالية)"),
     "log_caption": (
-        "Every submitted answer is saved automatically to submissions/saved_cases.json with a PDF copy in submissions/. Demo cases stay in this session only.",
-        "كل إجابة بتترسل بتتحفظ تلقائياً في submissions/saved_cases.json مع نسخة PDF في submissions/. الحالات التجريبية في الجلسة الحالية بس.",
+        "Submitted cases stay in this session only and are not written to disk by default. The operator can opt in to saving cases and PDFs (see README). Demo cases are never saved.",
+        "الحالات المرسلة بتفضل في الجلسة دي بس ومش بتتكتب على القرص تلقائياً. المشغّل يقدر يفعّل حفظ الحالات والـ PDF (شوف README). الحالات التجريبية عمرها ما بتتحفظ.",
     ),
     "empty_log": (
         "No saved cases yet. Press Submit in the Prediction tab, or load demo cases below.",
@@ -291,7 +308,7 @@ T = {
     ),
     "blind_3": (
         "<strong>Only 6 healthy patients in the test set:</strong> one false alarm moves specificity by "
-        "about 17 points, which is why bootstrap confidence intervals are reported alongside every headline number.",
+        "about 17 points, which is why bootstrap intervals are shown for selected held-out test metrics.",
         "<strong>6 مرضى أصحاء بس في مجموعة الاختبار:</strong> إنذار كاذب واحد بيحرك الـ specificity حوالي "
         "17 نقطة، وعشان كده فترات الثقة بتُعرض جنب كل رقم رئيسي.",
     ),
@@ -577,31 +594,39 @@ def build_case_pdf(result: dict) -> bytes:
 
 
 def load_saved_cases() -> list[dict]:
-    if not CASES_FILE.exists():
+    if not STORAGE.persist_cases or not CASES_FILE.exists():
         return []
     try:
-        return json.loads(CASES_FILE.read_text(encoding="utf-8"))
+        data = json.loads(CASES_FILE.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return []
+    return validate_saved_cases(data, SUBMISSIONS)
 
 
 def persist_cases(cases: list[dict]) -> None:
+    if not STORAGE.persist_cases:
+        return
     SUBMISSIONS.mkdir(exist_ok=True)
-    saved = [c for c in cases if not c.get("demo")]
-    CASES_FILE.write_text(json.dumps(saved, ensure_ascii=False, indent=2), encoding="utf-8")
+    saved = [sanitize_for_storage(c, STORAGE.store_names) for c in cases if not c.get("demo")]
+    tmp = CASES_FILE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(saved, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(CASES_FILE)
 
 
 def next_case_id(cases: list[dict]) -> int:
     return max((int(c.get("id", 0)) for c in cases), default=0) + 1
 
 
-def save_submission(record: dict, pdf_bytes: bytes, pdf_name: str) -> str:
+def save_submission(record: dict, pdf_bytes: bytes) -> str | None:
+    """Write the PDF copy only when explicitly enabled; the file name never contains the patient name."""
+    if not STORAGE.save_pdfs:
+        return None
     SUBMISSIONS.mkdir(exist_ok=True)
     digest = base64.urlsafe_b64encode(
-        hashlib.sha1(pdf_name.encode("utf-8") + record["time"].encode("utf-8")).digest()
-    ).decode()[:6]
-    stored_name = f"{record['time'].replace(':', '').replace(' ', '_')}_{digest}_{pdf_name}"
-    (SUBMISSIONS / stored_name).write_bytes(pdf_bytes)
+        hashlib.sha256(pdf_bytes + record["time"].encode("utf-8")).digest()
+    ).decode()[:8].replace("-", "x").replace("_", "y")
+    stored_name = f"{record['time'].replace(':', '').replace(' ', '_')}_{digest}.pdf"
+    resolve_inside(SUBMISSIONS, stored_name).write_bytes(pdf_bytes)
     record["pdf_file"] = stored_name
     return stored_name
 
@@ -630,8 +655,8 @@ def whatsapp_pdf_share(pdf_bytes: bytes, filename: str, caption: str, button_lab
 <div style="color:#6a7d96;font-size:11px;margin-top:6px;line-height:1.4">{hint}</div>
 <script>
   const b64 = "{b64}";
-  const filename = {json.dumps(filename)};
-  const caption = {json.dumps(caption)};
+  const filename = {js_string(filename)};
+  const caption = {js_string(caption)};
   function makeFile() {{
     const bin = atob(b64);
     const bytes = new Uint8Array(bin.length);
@@ -693,7 +718,8 @@ with st.sidebar:
         unsafe_allow_html=True,
     )
     patient_name = st.text_input(
-        t("patient_name"), key="patient_name_w", placeholder=t("patient_name_ph")
+        t("patient_name"), key="patient_name_w", placeholder=t("patient_name_ph"),
+        max_chars=MAX_NAME_LENGTH,
     )
     gender = st.radio(
         t("gender"), ["Male", "Female"], horizontal=True, key="gender_w",
@@ -734,7 +760,7 @@ with st.sidebar:
     st.caption(t("live_note"))
 
     inputs = {
-        "NAME": patient_name.strip(),
+        "NAME": clean_name(patient_name),
         "GENDER": 1 if gender == "Male" else 0, "AGE": int(age), **answers,
     }
 
@@ -742,8 +768,7 @@ with st.sidebar:
         result = compute_case(inputs)
         pdf_bytes = build_case_pdf(result)
         stamp = datetime.now()
-        safe_name = re.sub(r"[^A-Za-z0-9_-]+", "_", inputs["NAME"]).strip("_") or "patient"
-        pdf_name = f"lung_risk_{safe_name}.pdf"
+        pdf_name = safe_pdf_filename(inputs["NAME"])
         record = {
             "id": next_case_id(st.session_state.cases),
             "time": stamp.strftime("%Y-%m-%d %H:%M:%S"),
@@ -756,8 +781,15 @@ with st.sidebar:
         }
         save_error = False
         try:
-            record["pdf_file"] = save_submission(record, pdf_bytes, pdf_name)
-        except OSError:
+            stored_pdf = pdf_bytes
+            if not STORAGE.store_names:
+                anonymous_result = dict(result)
+                anonymous_inputs = dict(result["inputs"])
+                anonymous_inputs["NAME"] = ""
+                anonymous_result["inputs"] = anonymous_inputs
+                stored_pdf = build_case_pdf(anonymous_result)
+            save_submission(record, stored_pdf)
+        except (OSError, ValueError):
             save_error = True
         st.session_state.cases.append(record)
         try:
@@ -856,14 +888,14 @@ with tab_predict:
             )
             st.markdown(
                 f"<div class='result low' style='padding:11px 16px;text-align:start'>"
-                f"<div class='sub' style='margin:0'>{t('submitted_title', name=display_name, age=submitted_inputs['AGE'])}</div>"
+                f"<div class='sub' style='margin:0'>{t('submitted_title', name=esc(display_name), age=submitted_inputs['AGE'])}</div>"
                 f"</div>",
                 unsafe_allow_html=True,
             )
             if submission["save_error"]:
                 st.warning(t("save_failed"))
             else:
-                st.caption(t("saved_note"))
+                st.caption(t("saved_note") if STORAGE.persist_cases or STORAGE.save_pdfs else t("session_note"))
             d1, d2 = st.columns(2)
             with d1:
                 st.download_button(
@@ -912,7 +944,6 @@ with tab_perf:
                     t("col_metric"): label,
                     t("col_mean"): f"{entry['mean'] * 100:.1f}%",
                     t("col_std"): f"{entry['std'] * 100:.1f}%",
-                    t("col_ci"): f"[{entry['ci95'][0] * 100:.1f}%, {entry['ci95'][1] * 100:.1f}%]",
                 })
             st.dataframe(pd.DataFrame(rep_rows).set_index(t("col_metric")), width="stretch")
             st.caption(t("rep_caption"))
@@ -1076,7 +1107,7 @@ def case_summary_html(case: dict) -> str:
     return (
         f"<div style='background:#161b25;border:1px solid {colour};border-radius:14px;padding:14px 16px'>"
         f"<div style='font-family:Nunito,Cairo,sans-serif;font-weight:800;font-size:1.1rem;color:{colour}'>{title}</div>"
-        f"<div style='font-size:.95rem;font-weight:700;margin-top:4px'>{inp.get('NAME') or t('unnamed')}</div>"
+        f"<div style='font-size:.95rem;font-weight:700;margin-top:4px'>{esc(inp.get('NAME') or t('unnamed'))}</div>"
         f"<div style='font-size:.85rem;margin:4px 0'>{pct} · {case['count']}/13 · {inp['AGE']} · {gender_txt}"
         f" · {t('smoking')}: {t('yes') if inp.get('SMOKING') else t('no')}</div>"
         f"<div style='margin-top:8px'>{factors}</div></div>"
@@ -1124,7 +1155,7 @@ with tab_log:
     if ctl2.button(t("clear_log"), key="clear_log"):
         for case in st.session_state.cases:
             if not case.get("demo") and case.get("pdf_file"):
-                (SUBMISSIONS / case["pdf_file"]).unlink(missing_ok=True)
+                delete_stored_file(SUBMISSIONS, case["pdf_file"])
         st.session_state.cases = []
         persist_cases([])
         st.rerun()
@@ -1152,7 +1183,7 @@ with tab_log:
         if st.button(t("remove_case"), key="do_remove"):
             removed = st.session_state.cases[remove_options[chosen]]
             if not removed.get("demo") and removed.get("pdf_file"):
-                (SUBMISSIONS / removed["pdf_file"]).unlink(missing_ok=True)
+                delete_stored_file(SUBMISSIONS, removed["pdf_file"])
             del st.session_state.cases[remove_options[chosen]]
             persist_cases(st.session_state.cases)
             st.rerun()
