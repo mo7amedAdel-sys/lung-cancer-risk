@@ -1,12 +1,12 @@
 # Lung Cancer Risk Prediction from Patient Surveys
 
-Supervised binary classification project (ML course assignment) with a leakage-free pipeline, honest evaluation, and an interactive Streamlit demo.
+Supervised binary classification project (ML course assignment) with a leakage-aware pipeline, honest evaluation, and an interactive Streamlit demo.
 
 ## Provenance: original work vs. later improvements
 
 **Original project (unchanged history).** Commits `bac5165` … `eb64a1e` on `main` (7 commits, all dated 2026-12-15) contain the dataset, the training pipeline, the notebook, the Streamlit app, the report, the Q&A sheet and the video script. Everything described in the rest of this README comes from that work unless it is marked below. Contributor attribution is documented in [`CONTRIBUTORS.md`](CONTRIBUTORS.md): Mohammed Adel contributed Data Preprocessing & Cleaning and Machine Learning Model Development; Reda Karam handled the remaining original project tasks.
 
-**Subsequent improvements (this fork, branch `improvements/phase-1-2`).** Added on top of the original history; no original commit was rewritten.
+**Subsequent improvements (this fork, on `main`).** Added on top of the original history; no original commit was rewritten.
 
 | Area | Change | Files |
 |---|---|---|
@@ -121,7 +121,7 @@ py -3.13 -m streamlit run app.py
 1. Push this repo to GitHub (public).
 2. Go to <https://share.streamlit.io> and sign in with GitHub.
 3. Click **Create app** → **Deploy a public app from GitHub**.
-4. Repository: `mo7amedAdel-sys/lung-cancer-risk`, Branch: `main` (after the owner reviews and publishes the approved changes), Main file path: `app.py`.
+4. Repository: `mo7amedAdel-sys/lung-cancer-risk`, Branch: `main`, Main file path: `app.py`.
 5. Click **Deploy**. The first build takes 2–4 minutes; you get a public `*.streamlit.app` link.
 
 `assets/` (models, metrics, figures) is committed, so training does not run on the server.
